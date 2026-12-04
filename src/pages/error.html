@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Can’t reach this page</title>
+<style>
+  :root { --bg: #111318; --fg: #e8eaf0; --fg2: #9aa1b0; --accent: #7c5cff; --card: #1b1e26; }
+  html.light { --bg: #f4f5f8; --fg: #1a1d24; --fg2: #5b6272; --card: #fff; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .box { max-width: 560px; padding: 40px; }
+  .icon { font-size: 54px; }
+  h1 { font-size: 26px; margin: 10px 0 6px; }
+  .url { color: var(--fg2); word-break: break-all; }
+  ul { color: var(--fg2); padding-left: 20px; }
+  code { background: var(--card); padding: 2px 8px; border-radius: 6px; font-size: 12px; color: var(--fg2); }
+  .btns { display: flex; gap: 10px; margin-top: 24px; }
+  button { height: 38px; padding: 0 18px; border-radius: 10px; border: 0; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+  button.alt { background: var(--card); color: var(--fg); }
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="icon" id="icon">🛰️</div>
+    <h1 id="title">Can’t reach this page</h1>
+    <div class="url" id="url"></div>
+    <ul id="tips"></ul>
+    <code id="code"></code>
+    <div class="btns">
+      <button id="retry">Try again</button>
+      <button class="alt" id="archive">Open archived copy</button>
+    </div>
+  </div>
+<script>
+  const p = new URLSearchParams(location.search);
+  const url = p.get('url') || '', code = +p.get('code'), desc = p.get('desc') || '';
+  if (p.get('theme') === 'light') document.documentElement.classList.add('light');
+  document.getElementById('url').textContent = url;
+  document.getElementById('code').textContent = desc + ' (' + code + ')';
+  let tips = ['Check the address for typos.', 'Check your internet connection.', 'Try a different Secure DNS server or proxy in Settings → Network & access.'];
+  if (desc.includes('NAME_NOT_RESOLVED')) { document.getElementById('title').textContent = 'This site’s address couldn’t be found'; }
+  else if (desc.includes('INTERNET_DISCONNECTED')) { document.getElementById('title').textContent = 'You’re offline'; document.getElementById('icon').textContent = '📡'; tips = ['Reconnect to Wi-Fi or Ethernet, then try again.']; }
+  else if (desc.includes('CERT') || desc.includes('SSL')) { document.getElementById('title').textContent = 'Secure connection failed'; document.getElementById('icon').textContent = '🔐'; tips = ['The site’s security certificate is invalid or the connection was tampered with.', 'Check your device clock is correct.']; }
+  else if (desc.includes('TIMED_OUT')) { document.getElementById('title').textContent = 'The site took too long to respond'; }
+  else if (desc.includes('REFUSED')) { document.getElementById('title').textContent = 'The site refused to connect'; }
+  document.getElementById('tips').innerHTML = tips.map(t => '<li>' + t.replace(/</g, '&lt;') + '</li>').join('');
+  document.title = document.getElementById('title').textContent;
+  document.getElementById('retry').onclick = () => { location.href = url; };
+  document.getElementById('archive').onclick = () => { location.href = 'https://web.archive.org/web/2/' + url; };
+  addEventListener('online', () => { location.href = url; });
+</script>
+</body>
+</html>

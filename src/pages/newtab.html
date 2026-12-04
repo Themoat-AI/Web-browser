@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>New Tab</title>
+<style>
+  :root { --accent: #7c5cff; --bg: #0f1116; --fg: #eef0f5; --fg2: #a7adbb; --card: rgba(255,255,255,.07); --card-h: rgba(255,255,255,.13); --border: rgba(255,255,255,.1); }
+  html.light { --bg: #f3f4f8; --fg: #171a21; --fg2: #555c6c; --card: rgba(0,0,0,.05); --card-h: rgba(0,0,0,.09); --border: rgba(0,0,0,.08); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); background: var(--bg); display: flex; flex-direction: column; align-items: center; overflow: hidden; }
+  .bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
+  .bg i { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .55; animation: drift 24s ease-in-out infinite alternate; }
+  .bg i:nth-child(1) { width: 55vw; height: 55vw; left: -12vw; top: -20vw; background: var(--accent); }
+  .bg i:nth-child(2) { width: 45vw; height: 45vw; right: -10vw; top: 10vh; background: #00c2ff; animation-delay: -8s; opacity: .35; }
+  .bg i:nth-child(3) { width: 40vw; height: 40vw; left: 25vw; bottom: -25vw; background: #ff4fa3; animation-delay: -16s; opacity: .3; }
+  html.light .bg i { opacity: .25; }
+  html.nowall .bg { display: none; }
+  @keyframes drift { to { transform: translate(6vw, 4vh) scale(1.15); } }
+  .wrap { width: min(680px, 90vw); margin-top: 17vh; display: flex; flex-direction: column; align-items: center; }
+  .clock { font-size: 76px; font-weight: 200; letter-spacing: -2px; line-height: 1; }
+  .date { color: var(--fg2); margin: 8px 0 34px; font-size: 15px; }
+  form { width: 100%; position: relative; }
+  input { width: 100%; height: 56px; border-radius: 28px; border: 1px solid var(--border); background: var(--card); backdrop-filter: blur(20px);
+    color: var(--fg); font-size: 17px; padding: 0 24px 0 54px; outline: none; transition: border-color .15s, background .15s, box-shadow .15s; }
+  input:focus { border-color: var(--accent); background: var(--card-h); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); }
+  form svg { position: absolute; left: 20px; top: 18px; width: 20px; height: 20px; stroke: var(--fg2); fill: none; stroke-width: 2; stroke-linecap: round; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 38px; width: 100%; }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 16px 8px 12px; border-radius: 16px; text-decoration: none; color: var(--fg);
+    background: var(--card); border: 1px solid var(--border); backdrop-filter: blur(20px); transition: transform .15s, background .15s; }
+  .tile:hover { background: var(--card-h); transform: translateY(-2px); }
+  .tile .ic { width: 44px; height: 44px; border-radius: 12px; background: rgba(255,255,255,.9); color: #333; font-weight: 700; font-size: 18px; display: flex; align-items: center; justify-content: center; }
+  .tile img { width: 28px; height: 28px; }
+  .tile span { font-size: 12.5px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg2); }
+  .hint { position: fixed; bottom: 18px; color: var(--fg2); font-size: 12px; opacity: .8; }
+  kbd { font: 11px system-ui; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--card); }
+  .private { margin-top: 26px; padding: 14px 18px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); color: var(--fg2); max-width: 520px; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="bg"><i></i><i></i><i></i></div>
+  <div class="wrap">
+    <div class="clock" id="clock"></div>
+    <div class="date" id="date"></div>
+    <form id="f" autocomplete="off">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="q" placeholder="Search or type a URL" autofocus>
+    </form>
+    <div class="tiles" id="tiles"></div>
+    <div class="private" id="priv" hidden>🕶️ You’re in a private window. History, cookies and site data from this window are erased when you close it.</div>
+  </div>
+  <div class="hint"><kbd>Ctrl</kbd>+<kbd>K</kbd> command palette · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> split view · try <kbd>!yt</kbd> <kbd>!w</kbd> <kbd>!gh</kbd> bangs</div>
+<script>
+  let data = {};
+  try { data = JSON.parse(decodeURIComponent(location.hash.slice(1))); } catch {}
+  const root = document.documentElement;
+  if (data.theme === 'light') root.classList.add('light');
+  if (data.accent) root.style.setProperty('--accent', data.accent);
+  if (data.wallpaper === false) root.classList.add('nowall');
+  if (data.private) document.getElementById('priv').hidden = false;
+  const tpl = data.searchTpl || 'https://www.google.com/search?q=%s';
+  document.getElementById('q').placeholder = 'Search ' + (data.engine || 'Google') + ' or type a URL';
+
+  function tick() {
+    const d = new Date();
+    document.getElementById('clock').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    document.getElementById('date').textContent = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+  tick(); setInterval(tick, 1000);
+
+  const BANGS = { yt: 'https://www.youtube.com/results?search_query=%s', w: 'https://en.wikipedia.org/wiki/Special:Search?search=%s', gh: 'https://github.com/search?q=%s', r: 'https://www.reddit.com/search/?q=%s', a: 'https://www.amazon.com/s?k=%s', m: 'https://www.google.com/maps/search/%s' };
+  document.getElementById('f').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = document.getElementById('q').value.trim(); if (!v) return;
+    let url;
+    const b = v.match(/^!(\w+)\s+(.+)$/);
+    if (b && BANGS[b[1]]) url = BANGS[b[1]].replace('%s', encodeURIComponent(b[2]));
+    else if (/^[a-z]+:\/\//i.test(v)) url = v;
+    else if (!/\s/.test(v) && /^[^\s/]+\.[a-z]{2,}(:\d+)?([/?#].*)?$/i.test(v)) url = 'https://' + v;
+    else if (/^localhost(:\d+)?/.test(v)) url = 'http://' + v;
+    else url = tpl.replace('%s', encodeURIComponent(v));
+    location.href = url;
+  });
+
+  const tiles = document.getElementById('tiles');
+  for (const s of (data.sites || [])) {
+    let host = ''; try { host = new URL(s.url).hostname; } catch {}
+    const a = document.createElement('a'); a.className = 'tile'; a.href = s.url; a.title = s.title || host;
+    const ic = document.createElement('div'); ic.className = 'ic';
+    const img = document.createElement('img'); img.src = 'https://www.google.com/s2/favicons?domain=' + host + '&sz=64';
+    img.onerror = () => { ic.textContent = (host[0] || '?').toUpperCase(); };
+    ic.append(img);
+    const sp = document.createElement('span'); sp.textContent = (s.title && s.title.length < 24 ? s.title : host.replace(/^www\./, ''));
+    a.append(ic, sp); tiles.append(a);
+  }
+</script>
+</body>
+</html>
