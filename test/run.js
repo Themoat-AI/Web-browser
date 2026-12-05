@@ -17,7 +17,12 @@ const ROOT = path.join(__dirname, '..');
 const ELECTRON = require('electron');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-test-'));
 const results = [];
-const check = (name, ok, info = '') => { results.push({ name, ok, info }); console.log(`${ok ? '✔' : '✘'} ${name}${info ? '  (' + info + ')' : ''}`); };
+const check = (name, ok, info = '') => {
+  results.push({ name, ok, info });
+  console.log(`${ok ? '✔' : '✘'} ${name}${info ? '  (' + info + ')' : ''}`);
+  // GitHub Actions annotation so failures are visible on the run summary
+  if (!ok && process.env.GITHUB_ACTIONS) console.log(`::error title=E2E: ${name.replace(/[:,\n]/g, ' ')}::${String(info || 'failed').replace(/\r?\n/g, ' ').slice(0, 900)}`);
+};
 
 // ---------------------------------------------------------------- fixtures
 const PAGES = {
@@ -79,6 +84,9 @@ function makeChromeProfile(home, port) {
     timeout: 60000
   });
   const errors = [];
+  let mainLog = '';
+  app.process().stderr.on('data', d => { mainLog += d; if (mainLog.length > 20000) mainLog = mainLog.slice(-20000); });
+  app.process().stdout.on('data', d => { mainLog += d; });
   try {
     const win = await app.firstWindow();
     win.on('pageerror', e => errors.push(e.message));
@@ -144,13 +152,18 @@ function makeChromeProfile(home, port) {
 
     check('No errors in browser UI', errors.length === 0, errors.join(' | '));
   } catch (e) {
-    check('Test run completed', false, e.message);
+    check('Test run completed', false, (e.stack || e.message).split('\n').slice(0, 4).join(' '));
   } finally {
     await app.close().catch(() => {});
     server.close();
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }
   const failed = results.filter(r => !r.ok).length;
+  if (failed) {
+    const relevant = mainLog.split('\n').filter(l => /nova|error|Error|uncaught|unhandled/.test(l) && !/dbus|gpu|viz|vaapi|libva/i.test(l)).slice(-15).join(' | ');
+    console.log('--- main process log ---\n' + relevant);
+    if (process.env.GITHUB_ACTIONS && relevant) console.log(`::error title=E2E main log::${relevant.slice(0, 1500)}`);
+  }
   console.log(`\n${results.length - failed}/${results.length} passed`);
   process.exit(failed ? 1 : 0);
 })();
