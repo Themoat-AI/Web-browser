@@ -1,0 +1,110 @@
+name: Build & Release
+
+# - Every push / pull request: run the end-to-end test, then build installers for
+#   Windows, macOS and Linux (downloadable from the run's "Artifacts").
+# - Pushing a tag like v1.2.0: also publishes a GitHub Release with the installers.
+#   Installed copies of Nova auto-update from these releases.
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: End-to-end test
+        run: xvfb-run -a npm test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
+      - name: Build installers
+        run: npx electron-builder --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nova-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.blockmap
+            dist/latest*.yml
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - run: ls -la out
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Nova Browser ${{ github.ref_name }}
+          generate_release_notes: true
+          make_latest: true
+          body: |
+            ## Download
+
+            | System | File |
+            | --- | --- |
+            | **Windows** 10/11 | `Nova-Browser-*-win-x64.exe` |
+            | **macOS** Apple Silicon (M1–M4) | `Nova-Browser-*-mac-arm64.dmg` |
+            | **macOS** Intel | `Nova-Browser-*-mac-x64.dmg` |
+            | **Linux** (any distro) | `Nova-Browser-*-linux-x86_64.AppImage` |
+            | **Linux** Debian / Ubuntu | `Nova-Browser-*-linux-amd64.deb` |
+
+            The app isn't code-signed yet, so your system will warn the first time:
+            - **Windows:** "Windows protected your PC" → *More info* → *Run anyway*.
+            - **macOS:** open the app once, then System Settings → Privacy & Security → *Open Anyway*.
+            - **Linux AppImage:** `chmod +x` the file (or Properties → Allow executing), then double-click.
+
+            Once installed, Nova updates itself automatically.
+          files: |
+            out/*.exe
+            out/*.dmg
+            out/*.zip
+            out/*.AppImage
+            out/*.deb
+            out/*.blockmap
+            out/latest*.yml

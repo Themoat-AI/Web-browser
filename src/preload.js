@@ -35,6 +35,16 @@ contextBridge.exposeInMainWorld('nova', {
   shieldReset: (id) => ipcRenderer.send('shield-reset', id),
   appInfo: inv('app-info'),
   setDefaultBrowser: inv('set-default-browser'),
+  pw: {
+    list: inv('pw:list'), reveal: inv('pw:reveal'), remove: inv('pw:remove'), add: inv('pw:add'),
+    respond: inv('pw:respond'), importCsv: inv('pw:import-csv'), exportCsv: inv('pw:export-csv')
+  },
+  importer: { detect: inv('import:detect'), run: inv('import:run') },
+  ext: { list: inv('ext:list'), loadUnpacked: inv('ext:load-unpacked'), toggle: inv('ext:toggle'), remove: inv('ext:remove'), open: inv('ext:open') },
+  update: { install: inv('update:install'), check: inv('update:check') },
+  onPwOffer: on('pw-offer'),
+  onUpdateReady: on('update-ready'),
+  onExtensions: on('extensions-changed'),
   onCommand: on('command'),
   onOpenTab: on('open-tab'),
   onDownload: on('download-updated'),

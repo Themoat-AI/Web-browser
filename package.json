@@ -1,41 +1,156 @@
 {
   "name": "nova-browser",
   "productName": "Nova Browser",
-  "version": "1.0.0",
-  "description": "A fast, open, feature-packed desktop web browser built on Chromium (Electron).",
+  "version": "1.1.0",
+  "description": "Nova Browser \u2014 a fast, unrestricted Chromium desktop browser with Chrome import, password manager, split view and more.",
   "main": "src/main.js",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder",
-    "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux"
+    "test": "node test/run.js",
+    "dist": "electron-builder --publish never",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:linux": "electron-builder --linux --publish never",
+    "release": "electron-builder --publish always"
   },
   "build": {
     "appId": "com.nova.browser",
     "productName": "Nova Browser",
+    "artifactName": "Nova-Browser-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "!src/**/*.map"
+    ],
+    "asarUnpack": [],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Themoat-AI",
+        "repo": "Web-browser",
+        "releaseType": "release"
+      }
+    ],
+    "protocols": [
+      {
+        "name": "Web page",
+        "schemes": [
+          "http",
+          "https"
+        ]
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "html",
+          "htm",
+          "xhtml",
+          "svg",
+          "pdf"
+        ],
+        "name": "Web document",
+        "role": "Viewer"
+      }
     ],
     "win": {
-      "target": "nsis"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nova Browser"
     },
     "mac": {
-      "target": "dmg",
-      "category": "public.app-category.productivity"
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "icon": "build/icon.png",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Websites you visit may ask to use your camera.",
+        "NSMicrophoneUsageDescription": "Websites you visit may ask to use your microphone.",
+        "NSLocationUsageDescription": "Websites you visit may ask for your location."
+      },
+      "hardenedRuntime": false,
+      "notarize": false
     },
     "linux": {
       "target": [
-        "AppImage",
-        "deb"
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "category": "Network"
+      "category": "Network;WebBrowser",
+      "icon": "build/icon.png",
+      "maintainer": "Nova Browser",
+      "mimeTypes": [
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "text/html"
+      ],
+      "desktop": {
+        "entry": {
+          "StartupWMClass": "Nova Browser"
+        }
+      },
+      "syncDesktopName": true
     }
   },
   "devDependencies": {
     "electron": "^45.6.1",
-    "electron-builder": "^26.18.0"
-  }
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.63.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "author": {
+    "name": "Nova Browser"
+  },
+  "homepage": "https://github.com/Themoat-AI/Web-browser",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Themoat-AI/Web-browser.git"
+  },
+  "desktopName": "nova-browser.desktop"
 }

@@ -27,7 +27,12 @@ const DEFAULT_SETTINGS = {
   smoothScrolling: true,
   memorySaver: true,
   sleepMinutes: 30,
-  closeWindowWithLastTab: false
+  closeWindowWithLastTab: false,
+  passwordManager: true,
+  neverSavePasswords: [],
+  disabledExtensions: [],
+  firstRunDone: false,
+  windowState: null
 };
 
 let dir = null;
@@ -85,6 +90,20 @@ function updateBookmark(url, patch) {
   save('bookmarks'); return data.bookmarks;
 }
 
+/** Merge imported bookmarks (keeps folders). Drops Nova's starter bookmarks the first time. */
+function importBookmarks(list) {
+  if (!data.settings.importedFrom) data.bookmarks = data.bookmarks.filter(b => b.added);
+  const have = new Set(data.bookmarks.map(b => b.url));
+  let n = 0;
+  for (const b of list) {
+    if (have.has(b.url)) continue;
+    have.add(b.url); n++;
+    data.bookmarks.push({ url: b.url, title: b.title, folder: b.folder || '', added: b.added || Date.now() });
+  }
+  save('bookmarks');
+  return n;
+}
+
 // history — one entry per URL, tracking visit count + last visit
 function addHistory({ url, title, favicon }) {
   if (!url || /^(about|nova|file:.*newtab\.html|data|chrome|devtools)/.test(url)) return;
@@ -93,8 +112,20 @@ function addHistory({ url, title, favicon }) {
   if (idx >= 0) { entry = data.history.splice(idx, 1)[0]; entry.visits++; entry.time = Date.now(); if (title) entry.title = title; if (favicon) entry.favicon = favicon; }
   else entry = { url, title: title || url, favicon: favicon || '', visits: 1, time: Date.now() };
   data.history.unshift(entry);
-  if (data.history.length > 20000) data.history.length = 20000;
+  if (data.history.length > 50000) data.history.length = 50000;
   save('history');
+}
+function importHistory(list) {
+  const byUrl = new Map(data.history.map(h => [h.url, h]));
+  let n = 0;
+  for (const h of list) {
+    const cur = byUrl.get(h.url);
+    if (cur) { cur.visits += h.visits; if (h.time > cur.time) cur.time = h.time; if (!cur.title && h.title) cur.title = h.title; }
+    else { byUrl.set(h.url, { ...h }); n++; }
+  }
+  data.history = [...byUrl.values()].sort((a, b) => b.time - a.time).slice(0, 50000);
+  save('history');
+  return n;
 }
 function getHistory(q, limit = 300) {
   let list = data.history;
@@ -129,6 +160,6 @@ function clearDownloads() { data.downloads = []; save('downloads'); }
 
 module.exports = {
   init, flush, getSettings, setSettings, getBookmarks, addBookmark, removeBookmark, updateBookmark,
-  addHistory, getHistory, removeHistory, clearHistory, topSites, getSession, setSession,
+  addHistory, importHistory, importBookmarks, getHistory, removeHistory, clearHistory, topSites, getSession, setSession,
   getNotes, setNotes, getDownloads, addDownload, clearDownloads, DEFAULT_SETTINGS
 };

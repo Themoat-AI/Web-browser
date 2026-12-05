@@ -24,7 +24,7 @@ const IS_PRIVATE = params.get('private') === '1';
 const PARTITION = params.get('partition') || 'persist:nova';
 const INITIAL_URLS = params.get('urls') ? JSON.parse(params.get('urls')) : null;
 const NEWTAB_PAGE = new URL('../pages/newtab.html', location.href).href;
-const ERROR_PAGE = new URL('../pages/error.html', location.href).href;
+const ERROR_PAGE = 'nova-error:'; // legacy (errors now render in place)
 
 const ICONS = {
   globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>',
@@ -36,6 +36,11 @@ const ICONS = {
   x: '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>',
   speaker: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>',
   muted: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>',
+  key: '<svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>',
+  puzzle: '<svg viewBox="0 0 24 24"><path d="M9 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H5v-4h2a2 2 0 1 0 0-4H5V6h4z"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24"><path d="M7 6l5 6-5 6M13 6l5 6-5 6"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>'
 };
 
@@ -167,6 +172,7 @@ function createTab(url = 'nova://newtab', opts = {}) {
 async function mountWebview(tab) {
   if (tab.wv) return;
   const wv = document.createElement('webview');
+  wv.className = 'pane';
   wv.setAttribute('partition', PARTITION);
   wv.setAttribute('allowpopups', '');
   wv.setAttribute('webpreferences', 'contextIsolation=yes, spellcheck=yes, plugins=yes');
@@ -188,7 +194,7 @@ function bindWebview(tab, wv) {
     if (tab.zoom) wv.setZoomLevel(tab.zoom);
     if (settings.smoothScrolling === false) wv.insertCSS('html{scroll-behavior:auto!important}');
   });
-  wv.addEventListener('did-start-loading', () => { tab.loading = true; updateTab(tab); if (isActive()) updateToolbar(); setProgress(tab, 0.15); });
+  wv.addEventListener('did-start-loading', () => { clearPageError(tab); tab.loading = true; updateTab(tab); if (isActive()) updateToolbar(); setProgress(tab, 0.15); });
   wv.addEventListener('did-stop-loading', () => { tab.loading = false; updateTab(tab); if (isActive()) updateToolbar(); setProgress(tab, 1); });
   wv.addEventListener('load-commit', (e) => { if (e.isMainFrame) setProgress(tab, 0.6); });
   wv.addEventListener('did-navigate', (e) => {
@@ -214,20 +220,69 @@ function bindWebview(tab, wv) {
   });
   wv.addEventListener('media-started-playing', () => { tab.audible = true; updateTab(tab); });
   wv.addEventListener('media-paused', () => setTimeout(() => pollAudio(tab), 300));
-  wv.addEventListener('enter-html-full-screen', () => { document.body.classList.add('fullscreen-html'); nova.windowAction('fullscreen'); });
-  wv.addEventListener('leave-html-full-screen', () => { document.body.classList.remove('fullscreen-html'); nova.windowAction('fullscreen'); });
-  wv.addEventListener('did-fail-load', async (e) => {
+  wv.addEventListener('enter-html-full-screen', () => { document.body.classList.add('fullscreen-html'); nova.windowAction('enter-fullscreen'); });
+  wv.addEventListener('leave-html-full-screen', () => { document.body.classList.remove('fullscreen-html'); nova.windowAction('leave-fullscreen'); });
+  wv.addEventListener('did-fail-load', (e) => {
     if (!e.isMainFrame || e.errorCode === -3 || e.errorCode === 0) return;
-    const q = new URLSearchParams({ url: e.validatedURL, code: e.errorCode, desc: e.errorDescription, theme: document.body.classList.contains('light') ? 'light' : 'dark' });
-    wv.loadURL(ERROR_PAGE + '?' + q.toString());
+    tab.url = e.validatedURL || tab.url;
+    tab.title = hostOf(tab.url);
+    showPageError(tab, e.errorCode, e.errorDescription);
+    navChanged(tab);
   });
   wv.addEventListener('focus', () => {
     if (split && (tab.id === split.left || tab.id === split.right) && tab.id !== activeId) activate(tab.id, { keepFocus: true });
     closeTransient();
   });
-  wv.addEventListener('crashed', () => toast(`Tab “${tab.title}” crashed.`, [{ label: 'Reload', fn: () => wv.reload() }]));
-  wv.addEventListener('render-process-gone', () => toast(`Tab “${tab.title}” stopped responding.`, [{ label: 'Reload', fn: () => wv.reload() }]));
+  wv.addEventListener('render-process-gone', (e) => {
+    if (e.reason === 'clean-exit') return;
+    tab.loading = false;
+    showPageError(tab, 'crash', e.reason === 'oom' ? 'The page ran out of memory.' : 'This page stopped working.');
+    updateTab(tab);
+  });
 }
+
+// ---- in-place error screen (overlay) — never pollutes back/forward history
+const ERR_TEXT = {
+  NAME_NOT_RESOLVED: ['This site can’t be found', 'Check the address for typos. If it’s right, try a different Secure DNS server in Settings.'],
+  INTERNET_DISCONNECTED: ['You’re offline', 'Reconnect to Wi‑Fi or Ethernet — the page will reload automatically.'],
+  CONNECTION_REFUSED: ['The site refused to connect', 'The server might be down, or a firewall/proxy is blocking it.'],
+  CONNECTION_TIMED_OUT: ['The site took too long to respond', 'The server may be overloaded. Try again in a moment.'],
+  TIMED_OUT: ['The site took too long to respond', 'The server may be overloaded. Try again in a moment.'],
+  CONNECTION_RESET: ['The connection was reset', 'Try again. If it keeps happening, a network filter may be interfering — try a proxy in Settings.'],
+  CERT: ['Your connection isn’t private', 'The site’s security certificate isn’t valid. Check your computer’s date and time.'],
+  SSL: ['Secure connection failed', 'The site uses an unsupported or broken security setup.'],
+  TUNNEL_CONNECTION_FAILED: ['Proxy connection failed', 'Check the proxy setting in Settings → Network & access.'],
+  PROXY: ['Proxy connection failed', 'Check the proxy setting in Settings → Network & access.']
+};
+function showPageError(tab, code, desc) {
+  tab.error = { code, desc };
+  const key = Object.keys(ERR_TEXT).find(k => String(desc).includes(k));
+  const [title, tip] = code === 'crash' ? ['Aw, snap!', desc] : (ERR_TEXT[key] || ['Can’t reach this page', 'Check your connection and try again.']);
+  const url = realUrl(tab.url);
+  if (!tab.errEl) { tab.errEl = h('div', { class: 'pane page-error' }); viewsEl.append(tab.errEl); }
+  tab.errEl.replaceChildren(h('div', { class: 'pe-box' },
+    h('div', { class: 'pe-icon' }, code === 'crash' ? '💥' : '🛰️'),
+    h('h1', {}, title),
+    h('div', { class: 'pe-url' }, url),
+    h('p', {}, tip),
+    code !== 'crash' ? h('code', {}, `${desc} (${code})`) : null,
+    h('div', { class: 'pe-btns' },
+      h('button', { class: 'btn primary', onclick: () => retryTab(tab) }, code === 'crash' ? 'Reload' : 'Try again'),
+      /^https?:/.test(url) ? h('button', { class: 'btn', onclick: () => navigate('https://web.archive.org/web/2/' + url, tab) }, 'Open archived copy') : null)));
+  applyVisibility();
+}
+function clearPageError(tab) {
+  if (!tab.error) return;
+  tab.error = null;
+  if (tab.errEl) { tab.errEl.remove(); tab.errEl = null; }
+}
+function retryTab(tab) {
+  const url = realUrl(tab.url);
+  clearPageError(tab);
+  if (!tab.wv) return mountWebview(tab);
+  try { tab.wv.loadURL(url); } catch { tab.wv.reload(); }
+}
+window.addEventListener('online', () => { for (const t of tabs) if (t.error && /INTERNET_DISCONNECTED|NETWORK_CHANGED/.test(t.error.desc)) retryTab(t); });
 
 function navChanged(tab) {
   if (tab.wv) { try { tab.canBack = tab.wv.canGoBack(); tab.canFwd = tab.wv.canGoForward(); } catch {} }
@@ -287,12 +342,14 @@ function applyVisibility() {
   if (split && !inSplit) split = null;
   document.body.classList.toggle('split', !!split);
   for (const t of tabs) {
-    if (!t.wv) continue;
     const vis = split ? (t.id === split.left || t.id === split.right) : t.id === activeId;
-    t.wv.classList.toggle('visible', vis);
-    t.wv.classList.toggle('left', !!split && t.id === split.left);
-    t.wv.classList.toggle('right', !!split && t.id === split.right);
-    t.wv.classList.toggle('focused-pane', !!split && t.id === activeId);
+    for (const el of [t.wv, t.errEl]) {
+      if (!el) continue;
+      el.classList.toggle('visible', vis);
+      el.classList.toggle('left', !!split && t.id === split.left);
+      el.classList.toggle('right', !!split && t.id === split.right);
+      el.classList.toggle('focused-pane', !!split && t.id === activeId);
+    }
   }
 }
 
@@ -303,6 +360,7 @@ function closeTab(id) {
   if (!isNewTab(tab.url)) closedTabs.push({ url: tab.url, title: tab.title, index: i, pinned: tab.pinned });
   if (closedTabs.length > 30) closedTabs.shift();
   if (tab.wv) tab.wv.remove();
+  if (tab.errEl) tab.errEl.remove();
   tabs.splice(i, 1);
   if (split && (split.left === id || split.right === id)) {
     const other = split.left === id ? split.right : split.left;
@@ -339,56 +397,86 @@ setInterval(() => {
   for (const t of tabs) if (t.wv && !t.pinned && Date.now() - t.lastActive > limit) sleepTab(t);
 }, 60000);
 
-function tabEl(tab) {
-  const el = h('div', {
-    class: 'tab', role: 'tab', draggable: 'true', 'data-id': tab.id, title: tab.title + (tab.url && !isNewTab(tab.url) ? '\n' + realUrl(tab.url) : '')
-  });
-  el.classList.toggle('active', tab.id === activeId);
-  el.classList.toggle('pinned', tab.pinned);
-  el.classList.toggle('sleeping', !!tab.sleeping);
-  el.classList.toggle('split-partner', !!split && (tab.id === split.left || tab.id === split.right));
-  if (tab.loading) el.append(h('div', { class: 'tab-spinner' }));
-  else if (tab.favicon) {
-    const img = h('img', { class: 'tab-favicon', src: tab.favicon });
-    img.onerror = () => { img.replaceWith(h('span', { class: 'tab-favicon', html: ICONS.globe })); };
-    el.append(img);
-  } else el.append(h('span', { class: 'tab-favicon', html: isNewTab(tab.url) ? ICONS.bolt : ICONS.globe }));
-  el.append(h('span', { class: 'tab-title' }, tab.title || 'Untitled'));
-  if (tab.audible || tab.muted) {
-    el.append(h('button', { class: 'tab-audio', title: tab.muted ? 'Unmute tab' : 'Mute tab', html: tab.muted ? ICONS.muted : ICONS.speaker,
-      onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); toggleMute(tab); } }));
-  }
-  el.append(h('button', { class: 'tab-close', title: 'Close tab (Ctrl+W)', html: ICONS.x, onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); closeTab(tab.id); } }));
-  el.addEventListener('mousedown', (e) => { if (e.button === 0) activate(tab.id); });
+function buildTabEl(tab) {
+  const el = h('div', { class: 'tab', role: 'tab', draggable: 'true', 'data-id': tab.id });
+  el._icon = h('span', { class: 'tab-icon' });
+  el._title = h('span', { class: 'tab-title' });
+  el._audio = h('button', { class: 'tab-audio', hidden: true, onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); toggleMute(tab); } });
+  el._close = h('button', { class: 'tab-close', title: 'Close tab (Ctrl+W)', html: ICONS.x, onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); closeTab(tab.id); } });
+  el.append(el._icon, el._title, el._audio, el._close);
+  el.addEventListener('mousedown', (e) => { if (e.button === 0 && tab.id !== activeId) activate(tab.id); });
   el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeTab(tab.id); } });
+  el.addEventListener('mouseup', (e) => { if (e.button === 1) e.preventDefault(); });
   el.addEventListener('dblclick', (e) => e.stopPropagation());
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); tabMenu(tab, e.clientX, e.clientY); });
-  el.addEventListener('dragstart', (e) => { el.classList.add('dragging'); e.dataTransfer.setData('text/nova-tab', String(tab.id)); e.dataTransfer.setData('text/uri-list', realUrl(tab.url)); });
+  el.addEventListener('dragstart', (e) => { el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/nova-tab', String(tab.id)); e.dataTransfer.setData('text/uri-list', realUrl(tab.url)); });
   el.addEventListener('dragend', () => el.classList.remove('dragging'));
   el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/nova-tab')) { e.preventDefault(); el.classList.add('drop-before'); } });
   el.addEventListener('dragleave', () => el.classList.remove('drop-before'));
   el.addEventListener('drop', (e) => {
     el.classList.remove('drop-before');
     const fromId = +e.dataTransfer.getData('text/nova-tab'); if (!fromId || fromId === tab.id) return;
-    e.preventDefault();
-    const from = tabs.findIndex(t => t.id === fromId); const [moved] = tabs.splice(from, 1);
+    e.preventDefault(); e.stopPropagation();
+    const from = tabs.findIndex(t => t.id === fromId); if (from < 0) return;
+    const [moved] = tabs.splice(from, 1);
     tabs.splice(tabs.findIndex(t => t.id === tab.id), 0, moved);
     renderTabs(); saveSession();
   });
   return el;
 }
 
-function renderTabs() {
-  // pinned tabs always first
-  tabs.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-  tabsEl.replaceChildren(...tabs.map(tabEl));
-  vtabsEl.replaceChildren(...tabs.map(tabEl), h('button', { class: 'tab new', onclick: () => createTab() }, h('span', { html: ICONS.plus }), 'New tab'));
-  const active = tabsEl.querySelector('.tab.active');
-  if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  if (currentPanel === 'tabs') renderPanel();
+// Update an existing tab element in place (never rebuild: rebuilding swallows clicks and flickers).
+function syncTabEl(tab, el) {
+  const isSplit = !!split && (tab.id === split.left || tab.id === split.right);
+  el.classList.toggle('active', tab.id === activeId);
+  el.classList.toggle('pinned', !!tab.pinned);
+  el.classList.toggle('sleeping', !!tab.sleeping);
+  el.classList.toggle('split-partner', isSplit);
+  const tip = (tab.title || '') + (tab.url && !isNewTab(tab.url) ? '\n' + realUrl(tab.url) : '');
+  if (el.title !== tip) el.title = tip;
+  const iconKey = tab.loading && !tab.sleeping ? 'spin' : tab.error ? 'err' : tab.favicon ? 'img:' + tab.favicon : (isNewTab(tab.url) ? 'new' : 'globe');
+  if (el._iconKey !== iconKey) {
+    el._iconKey = iconKey;
+    if (iconKey === 'spin') el._icon.replaceChildren(h('span', { class: 'tab-spinner' }));
+    else if (iconKey.startsWith('img:')) {
+      const img = h('img', { class: 'tab-favicon', src: tab.favicon, draggable: 'false' });
+      img.onerror = () => { img.replaceWith(h('span', { class: 'tab-favicon', html: ICONS.globe })); };
+      el._icon.replaceChildren(img);
+    } else el._icon.replaceChildren(h('span', { class: 'tab-favicon', html: iconKey === 'new' ? ICONS.bolt : iconKey === 'err' ? ICONS.warn : ICONS.globe }));
+  }
+  const title = tab.title || 'Untitled';
+  if (el._title.textContent !== title) el._title.textContent = title;
+  const audioKey = tab.muted ? 'muted' : tab.audible ? 'on' : '';
+  if (el._audioKey !== audioKey) {
+    el._audioKey = audioKey;
+    el._audio.hidden = !audioKey;
+    el._audio.innerHTML = tab.muted ? ICONS.muted : ICONS.speaker;
+    el._audio.title = tab.muted ? 'Unmute tab' : 'Mute tab';
+  }
 }
-const updateTab = () => renderTabsSoon();
+
+const vtabsNew = h('button', { class: 'tab new', onclick: () => createTab() }, h('span', { html: ICONS.plus }), 'New tab');
+vtabsEl.append(vtabsNew);
+let lastScrolledActive = null;
+function renderTabs() {
+  // pinned tabs first (stable)
+  const order = [...tabs.filter(t => t.pinned), ...tabs.filter(t => !t.pinned)];
+  if (order.some((t, i) => t !== tabs[i])) { tabs.length = 0; tabs.push(...order); }
+  for (const [container, key, tail] of [[tabsEl, '_el', null], [vtabsEl, '_vel', vtabsNew]]) {
+    const want = tabs.map(t => t[key] || (t[key] = buildTabEl(t)));
+    tabs.forEach((t, i) => syncTabEl(t, want[i]));
+    const keep = new Set(want);
+    for (const c of [...container.children]) if (c !== tail && !keep.has(c)) c.remove();
+    want.forEach((el, i) => { if (container.children[i] !== el) container.insertBefore(el, container.children[i] || tail); });
+  }
+  if (lastScrolledActive !== activeId) {
+    lastScrolledActive = activeId;
+    const t = activeTab(); if (t && t._el) t._el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  if (currentPanel === 'tabs' && !$('#sidebar').hidden) renderPanelSoon();
+}
 const renderTabsSoon = (() => { let raf = 0; return () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderTabs(); }); }; })();
+const updateTab = () => renderTabsSoon();
 
 tabsEl.addEventListener('dblclick', (e) => { if (e.target === tabsEl) createTab(); });
 $('#titlebar').addEventListener('dblclick', (e) => { if (e.target.closest('.drag-spacer') || e.target === $('#titlebar')) nova.windowAction('maximize'); });
@@ -585,6 +673,17 @@ $('#bookmark-btn').onclick = () => toggleBookmark();
 $('#reader-btn').onclick = () => readerMode();
 $('#zoom-indicator').onclick = () => zoom(0, true);
 $('#sidebar-btn').onclick = () => toggleSidebar();
+$('#ext-btn').onclick = async (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  const list = (await nova.ext.list()).filter(x => x.enabled);
+  popupMenu([
+    ...list.map(x => ({ label: x.name, icon: x.icon, fn: () => x.popup ? nova.ext.open(x.id, 'popup', r.right, r.bottom + 4) : (x.options ? nova.ext.open(x.id, 'options') : toast(x.name + ' has no popup')) })),
+    ...(list.length ? ['sep'] : [{ label: 'No extensions yet', disabled: true }]),
+    { label: 'Manage extensions', fn: () => openPanel('extensions') },
+    { label: 'Import from Chrome…', fn: () => openImport() }
+  ], r.right, r.bottom + 4);
+};
+nova.onExtensions(() => { if (currentPanel === 'extensions' && !$('#sidebar').hidden) renderPanel(); });
 $('#downloads-btn').onclick = () => openPanel('downloads', true);
 $('#menu-btn').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); mainMenu(r.right, r.bottom + 4); };
 $('#shield-btn').onclick = async () => {
@@ -742,28 +841,96 @@ async function toggleBookmark(tab = activeTab(), forceAdd) {
   renderBookmarksBar(); updateToolbar();
 }
 
+function bookmarkMenu(b, x, y) {
+  popupMenu([
+    { label: 'Open', fn: () => navigate(b.url) },
+    { label: 'Open in new tab', fn: () => createTab(b.url, { background: true }) },
+    { label: 'Open in split view', fn: () => { const n = createTab(b.url, { background: true }); openSplit(n.id); } },
+    { label: 'Open in private window', fn: () => nova.windowAction('new-private') },
+    'sep',
+    { label: 'Rename…', fn: async () => { const n = await askText('Bookmark name', b.title); if (n) bookmarks = await nova.updateBookmark(b.url, { title: n }); } },
+    { label: 'Move to folder…', fn: async () => { const f = await askText('Folder (empty = bookmarks bar, use / for subfolders)', b.folder || ''); if (f !== null) bookmarks = await nova.updateBookmark(b.url, { folder: f.replace(/^\/+|\/+$/g, '') }); } },
+    { label: 'Copy link', fn: () => navigator.clipboard.writeText(b.url) },
+    'sep',
+    { label: 'Delete', fn: async () => { bookmarks = await nova.removeBookmark(b.url); } }
+  ], x, y, 'left');
+}
+
+function openBookmark(b, e) {
+  if (e && (e.ctrlKey || e.metaKey || e.button === 1)) createTab(b.url, { background: true });
+  else if (e && e.shiftKey) nova.windowAction('new-window');
+  else navigate(b.url);
+}
+
+function folderMenuItems(prefix) {
+  const items = [];
+  const subfolders = new Set();
+  for (const b of bookmarks) {
+    const f = b.folder || '';
+    if (f === prefix) items.push({ label: b.title || b.url, icon: b.favicon || faviconFor(b.url), fn: (e) => openBookmark(b, e), ctx: (ev) => bookmarkMenu(b, ev.clientX, ev.clientY) });
+    else if (f.startsWith(prefix + '/')) subfolders.add(f.slice(prefix.length + 1).split('/')[0]);
+  }
+  const subs = [...subfolders].map(name => ({ label: name, folder: true, sub: () => folderMenuItems(prefix + '/' + name) }));
+  const all = [...subs, ...items];
+  if (items.length > 1) all.push('sep', { label: `Open all (${items.length}) in new tabs`, fn: () => bookmarks.filter(b => b.folder === prefix).forEach(b => createTab(b.url, { background: true })) });
+  return all.length ? all : [{ label: '(empty)', disabled: true }];
+}
+
+function bmButton(label, iconEl, title) {
+  return h('button', { class: 'bm', title }, iconEl, h('span', {}, label));
+}
+
 function renderBookmarksBar() {
   const bar = $('#bookmarks-bar');
   document.body.classList.toggle('no-bookmarks-bar', settings.showBookmarksBar === false);
-  if (!bookmarks.length) { bar.replaceChildren(h('span', { class: 'bm-empty' }, 'Press Ctrl+D to bookmark a page — it will appear here.')); return; }
-  bar.replaceChildren(...bookmarks.map(b => {
-    const img = h('img', { src: b.favicon || faviconFor(b.url) });
+  if (!bookmarks.length) { bar.replaceChildren(h('span', { class: 'bm-empty' }, 'Press Ctrl+D to bookmark a page, or import from Chrome (Settings → Import).')); return; }
+  const els = [];
+  // top-level folders (in first-seen order), then root bookmarks
+  const folders = [];
+  for (const b of bookmarks) { const top = (b.folder || '').split('/')[0]; if (top && !folders.includes(top) && top !== 'Other bookmarks' && top !== 'Mobile bookmarks') folders.push(top); }
+  const rootItems = bookmarks.filter(b => !b.folder);
+  // Chrome order: folders and bookmarks are interleaved; we show folders first for simplicity.
+  for (const f of folders) {
+    const el = bmButton(f, h('span', { html: ICONS.folder }), f);
+    el.addEventListener('click', () => { const r = el.getBoundingClientRect(); popupMenu(folderMenuItems(f), r.left, r.bottom + 2, 'left'); });
+    els.push(el);
+  }
+  for (const b of rootItems) {
+    const img = h('img', { src: b.favicon || faviconFor(b.url), draggable: 'false' });
     img.onerror = () => img.replaceWith(h('span', { html: ICONS.globe }));
-    const el = h('button', { class: 'bm', title: b.title + '\n' + b.url }, img, h('span', {}, b.title));
-    el.addEventListener('click', (e) => (e.ctrlKey || e.metaKey) ? createTab(b.url, { background: true }) : navigate(b.url));
-    el.addEventListener('auxclick', (e) => { if (e.button === 1) createTab(b.url, { background: true }); });
-    el.addEventListener('contextmenu', (e) => { e.preventDefault(); popupMenu([
-      { label: 'Open', fn: () => navigate(b.url) },
-      { label: 'Open in new tab', fn: () => createTab(b.url, { background: true }) },
-      { label: 'Open in split view', fn: () => { const n = createTab(b.url, { background: true }); openSplit(n.id); } },
-      { label: 'Rename…', fn: async () => { const n = await askText('Bookmark name', b.title); if (n) bookmarks = await nova.updateBookmark(b.url, { title: n }); } },
-      { label: 'Copy link', fn: () => navigator.clipboard.writeText(b.url) },
-      'sep',
-      { label: 'Delete', fn: async () => { bookmarks = await nova.removeBookmark(b.url); } }
-    ], e.clientX, e.clientY); });
+    const el = bmButton(b.title || hostOf(b.url), img, b.title + '\n' + b.url);
+    el.addEventListener('click', (e) => openBookmark(b, e));
+    el.addEventListener('auxclick', (e) => { if (e.button === 1) openBookmark(b, e); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); bookmarkMenu(b, e.clientX, e.clientY); });
+    el._bm = b;
+    els.push(el);
+  }
+  const more = h('button', { class: 'bm bm-more', title: 'More bookmarks', html: ICONS.chevron });
+  const other = ['Other bookmarks', 'Mobile bookmarks'].filter(f => bookmarks.some(b => (b.folder || '').split('/')[0] === f)).map(f => {
+    const el = bmButton(f, h('span', { html: ICONS.folder }), f);
+    el.classList.add('bm-other');
+    el.addEventListener('click', () => { const r = el.getBoundingClientRect(); popupMenu(folderMenuItems(f), r.right, r.bottom + 2); });
     return el;
-  }));
+  });
+  bar.replaceChildren(...els, more, h('span', { class: 'grow' }), ...other);
+  // overflow → "»" menu
+  requestAnimationFrame(() => {
+    const limit = bar.getBoundingClientRect().right - 40 - other.reduce((a, o) => a + o.offsetWidth + 4, 0);
+    const hidden = [];
+    for (const el of els) {
+      const r = el.getBoundingClientRect();
+      if (r.right > limit) { el.style.display = 'none'; hidden.push(el); } else el.style.display = '';
+    }
+    more.hidden = !hidden.length;
+    more.onclick = () => {
+      const r = more.getBoundingClientRect();
+      popupMenu(hidden.map(el => el._bm
+        ? { label: el._bm.title || el._bm.url, icon: el._bm.favicon || faviconFor(el._bm.url), fn: (e) => openBookmark(el._bm, e) }
+        : { label: el.textContent, folder: true, sub: () => folderMenuItems(el.textContent) }), r.left, r.bottom + 2, 'left');
+    };
+  });
 }
+window.addEventListener('resize', debounce(renderBookmarksBar, 150));
 
 // ============================================================ Sidebar panels
 let currentPanel = null;
@@ -774,7 +941,7 @@ function openPanel(name, toggle) {
   currentPanel = name;
   $('#sidebar').hidden = false;
   $$('.sidebar-tabs [data-panel]').forEach(b => b.classList.toggle('active', b.dataset.panel === name));
-  $('#panel-title').textContent = { bookmarks: 'Bookmarks', history: 'History', downloads: 'Downloads', notes: 'Notes', tabs: 'All tabs' }[name];
+  $('#panel-title').textContent = { bookmarks: 'Bookmarks', history: 'History', downloads: 'Downloads', notes: 'Notes', tabs: 'All tabs', passwords: 'Passwords', extensions: 'Extensions' }[name];
   $('#panel-search').hidden = name === 'notes';
   $('#panel-search').value = '';
   renderPanel();
@@ -783,6 +950,7 @@ function openPanel(name, toggle) {
 $$('.sidebar-tabs [data-panel]').forEach(b => (b.onclick = () => openPanel(b.dataset.panel)));
 $('#sidebar-close').onclick = closeSidebar;
 $('#panel-search').addEventListener('input', debounce(() => renderPanel(), 120));
+const renderPanelSoon = debounce(() => renderPanel(), 100);
 
 function itemRow({ fav, title, sub, onopen, onremove, onaux }) {
   const img = fav ? h('img', { src: fav }) : h('span', { class: 'ph' });
@@ -799,10 +967,21 @@ async function renderPanel() {
   const q = $('#panel-search').value.trim().toLowerCase();
   if (currentPanel === 'bookmarks') {
     const list = bookmarks.filter(b => !q || b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q));
-    body.replaceChildren(...(list.length ? list.map(b => itemRow({
-      fav: b.favicon || faviconFor(b.url), title: b.title, sub: b.url, onopen: () => navigate(b.url), onaux: () => createTab(b.url, { background: true }),
-      onremove: async () => { bookmarks = await nova.removeBookmark(b.url); }
-    })) : [h('div', { class: 'empty' }, 'No bookmarks yet.')]));
+    const groups = new Map();
+    for (const b of list) { const f = b.folder || 'Bookmarks bar'; if (!groups.has(f)) groups.set(f, []); groups.get(f).push(b); }
+    const out = [];
+    for (const [f, items] of [...groups].sort((a, b) => (a[0] === 'Bookmarks bar' ? -1 : b[0] === 'Bookmarks bar' ? 1 : a[0].localeCompare(b[0])))) {
+      out.push(h('div', { class: 'group-label' }, f.replace(/\//g, ' › ') + ` (${items.length})`));
+      for (const b of items) {
+        const row = itemRow({
+          fav: b.favicon || faviconFor(b.url), title: b.title, sub: b.url, onopen: (e) => openBookmark(b, e), onaux: () => createTab(b.url, { background: true }),
+          onremove: async () => { bookmarks = await nova.removeBookmark(b.url); }
+        });
+        row.addEventListener('contextmenu', (e) => { e.preventDefault(); bookmarkMenu(b, e.clientX, e.clientY); });
+        out.push(row);
+      }
+    }
+    body.replaceChildren(...(out.length ? out : [h('div', { class: 'empty' }, q ? 'No matches.' : 'No bookmarks yet. Import them from Chrome in Settings.')]));
   } else if (currentPanel === 'history') {
     if (IS_PRIVATE) { body.replaceChildren(h('div', { class: 'empty' }, 'History isn’t saved in private windows.')); return; }
     const list = await nova.getHistory(q, 400);
@@ -828,6 +1007,38 @@ async function renderPanel() {
     const clear = h('div', { style: { display: 'flex', justifyContent: 'flex-end', padding: '0 8px 6px' } },
       h('button', { class: 'link-btn', onclick: async () => { await nova.clearDownloads(); renderPanel(); } }, 'Clear list'));
     body.replaceChildren(clear, ...(list.length ? list.map(downloadRow) : [h('div', { class: 'empty' }, 'No downloads yet.')]));
+  } else if (currentPanel === 'passwords') {
+    const list = (await nova.pw.list()).filter(p => !q || p.host.includes(q) || (p.username || '').toLowerCase().includes(q));
+    const head = h('div', { class: 'panel-actions' },
+      h('button', { class: 'btn', onclick: importPasswords }, 'Import CSV'),
+      h('button', { class: 'btn', onclick: async () => { const p = await nova.pw.exportCsv(); if (p) toast('Exported to ' + p); } }, 'Export'),
+      h('button', { class: 'btn', onclick: addPasswordManually }, 'Add'));
+    const rows = list.map(p => {
+      const row = itemRow({ fav: faviconFor('https://' + p.host), title: p.host, sub: p.username || '(no username)', onopen: () => navigate('https://' + p.host),
+        onremove: async (r) => { if (confirm(`Delete saved password for ${p.username || p.host}?`)) { await nova.pw.remove(p.id); r.remove(); } } });
+      row.addEventListener('contextmenu', (e) => { e.preventDefault(); passwordMenu(p, e.clientX, e.clientY); });
+      row.querySelector('.item-text').append(h('div', { class: 'pw-actions' },
+        h('button', { class: 'link-btn', onclick: (e) => { e.stopPropagation(); navigator.clipboard.writeText(p.username || ''); toast('Username copied'); } }, 'Copy user'),
+        h('button', { class: 'link-btn', onclick: async (e) => { e.stopPropagation(); await copySecret(await nova.pw.reveal(p.id)); } }, 'Copy password'),
+        h('button', { class: 'link-btn', onclick: async (e) => { e.stopPropagation(); const v = await nova.pw.reveal(p.id); e.target.replaceWith(h('code', { class: 'pw-reveal' }, v)); } }, 'Show')));
+      return row;
+    });
+    body.replaceChildren(head, ...(rows.length ? rows : [h('div', { class: 'empty' }, q ? 'No matches.' : 'No saved passwords yet. Nova offers to save them when you sign in, or import them from Chrome.')]));
+  } else if (currentPanel === 'extensions') {
+    const list = (await nova.ext.list()).filter(x => !q || x.name.toLowerCase().includes(q));
+    const head = h('div', { class: 'panel-actions' },
+      h('button', { class: 'btn', onclick: () => openImport() }, 'Import from Chrome'),
+      h('button', { class: 'btn', onclick: async () => { try { const n = await nova.ext.loadUnpacked(); if (n) toast('Loaded ' + n); } catch (e) { toast(cleanErr(e)); } } }, 'Load unpacked…'));
+    const rows = list.map(x => {
+      const row = itemRow({ fav: x.icon, title: x.name, sub: `v${x.version || '?'}${x.enabled ? '' : ' · disabled'}`, onopen: () => x.enabled && x.popup && nova.ext.open(x.id, 'popup', innerWidth - 60, 90) });
+      row.querySelector('.item-text').append(h('div', { class: 'pw-actions' },
+        h('button', { class: 'link-btn', onclick: async (e) => { e.stopPropagation(); await nova.ext.toggle(x.folder, !x.enabled); } }, x.enabled ? 'Disable' : 'Enable'),
+        x.options && x.enabled ? h('button', { class: 'link-btn', onclick: (e) => { e.stopPropagation(); nova.ext.open(x.id, 'options'); } }, 'Options') : null,
+        h('button', { class: 'link-btn', onclick: async (e) => { e.stopPropagation(); if (confirm('Remove ' + x.name + '?')) await nova.ext.remove(x.folder); } }, 'Remove')));
+      return row;
+    });
+    body.replaceChildren(head, ...(rows.length ? rows : [h('div', { class: 'empty' }, 'No extensions. Import them from Chrome or load an unpacked one.')]),
+      h('div', { class: 'note' }, 'Extensions run on Chromium’s extension engine. Most content-script extensions (dark mode, password helpers, page tools) work; ones that rely on Chrome-only APIs may not.'));
   } else if (currentPanel === 'notes') {
     const ta = h('textarea', { id: 'notes-area', placeholder: 'Jot anything down — notes are saved automatically.' });
     ta.value = await nova.getNotes();
@@ -883,16 +1094,34 @@ nova.onDownload((d) => {
 });
 
 // ============================================================ Popup menu & main menu
-function popupMenu(items, x, y, align = 'right') {
+function popupMenu(items, x, y, align = 'right', _stack = []) {
   const m = $('#popup-menu');
-  m.replaceChildren(...items.map(it => {
-    if (it === 'sep') return h('div', { class: 'menu-sep' });
-    if (it.el) return it.el;
-    const row = h('div', { class: 'menu-item', style: it.disabled ? { opacity: .45, pointerEvents: 'none' } : null }, h('span', {}, it.label), it.kb ? h('span', { class: 'kb' }, it.kb) : null);
-    row.onclick = () => { hidePopup(); it.fn && it.fn(); };
-    return row;
-  }));
+  const rows = [];
+  if (_stack.length) {
+    const back = h('div', { class: 'menu-item menu-back' }, h('span', { class: 'mi-icon', html: '<svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>' }), h('span', {}, 'Back'));
+    back.onclick = () => { const prev = _stack.pop(); popupMenu(prev.items, prev.x, prev.y, prev.align, _stack); };
+    rows.push(back, h('div', { class: 'menu-sep' }));
+  }
+  for (const it of items) {
+    if (it === 'sep') { rows.push(h('div', { class: 'menu-sep' })); continue; }
+    if (it.el) { rows.push(it.el); continue; }
+    let icon = null;
+    if (it.icon) { icon = h('img', { class: 'mi-icon', src: it.icon, draggable: 'false' }); icon.onerror = () => icon.replaceWith(h('span', { class: 'mi-icon', html: ICONS.globe })); }
+    else if (it.folder) icon = h('span', { class: 'mi-icon', html: ICONS.folder });
+    const row = h('div', { class: 'menu-item' + (it.disabled ? ' disabled' : '') }, icon, h('span', { class: 'mi-label' }, it.label),
+      it.kb ? h('span', { class: 'kb' }, it.kb) : null, it.sub ? h('span', { class: 'kb', html: '<svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M9 6l6 6-6 6"/></svg>' }) : null);
+    row.onclick = (e) => {
+      if (it.disabled) return;
+      if (it.sub) { _stack.push({ items, x, y, align }); popupMenu(it.sub(), x, y, align, _stack); return; }
+      hidePopup(); it.fn && it.fn(e);
+    };
+    row.onauxclick = (e) => { if (e.button === 1 && it.fn && !it.sub) { hidePopup(); it.fn(e); } };
+    if (it.ctx) row.oncontextmenu = (e) => { e.preventDefault(); hidePopup(); it.ctx(e); };
+    rows.push(row);
+  }
+  m.replaceChildren(...rows);
   m.hidden = false;
+  m.style.left = '0px'; m.style.top = '0px';
   const r = m.getBoundingClientRect();
   let left = align === 'right' ? x - r.width : x;
   left = Math.max(6, Math.min(left, innerWidth - r.width - 6));
@@ -920,6 +1149,9 @@ function mainMenu(x, y) {
     { label: 'Bookmarks', kb: 'Ctrl+Shift+O', fn: () => openPanel('bookmarks') },
     { label: 'Downloads', kb: 'Ctrl+J', fn: () => openPanel('downloads') },
     { label: 'Notes', kb: 'Ctrl+Shift+K', fn: () => openPanel('notes') },
+    { label: 'Passwords', fn: () => openPanel('passwords') },
+    { label: 'Extensions', fn: () => openPanel('extensions') },
+    { label: 'Import from Chrome…', fn: () => openImport() },
     'sep',
     { label: 'Find in page', kb: 'Ctrl+F', fn: openFind },
     { label: 'Reader mode', kb: 'Ctrl+Shift+E', fn: readerMode },
@@ -955,7 +1187,7 @@ const COMMANDS = [
   ['Save page as', 'Ctrl+S', savePage], ['Bookmark this page', 'Ctrl+D', () => toggleBookmark()],
   ['Show history', 'Ctrl+H', () => openPanel('history')], ['Show bookmarks', 'Ctrl+Shift+O', () => openPanel('bookmarks')],
   ['Show downloads', 'Ctrl+J', () => openPanel('downloads')], ['Open notes', 'Ctrl+Shift+K', () => openPanel('notes')],
-  ['Toggle sidebar', 'Ctrl+B', toggleSidebar], ['Toggle bookmarks bar', 'Ctrl+Shift+B', () => setSetting('showBookmarksBar', settings.showBookmarksBar === false)],
+  ['Toggle sidebar', 'Ctrl+Shift+Y', toggleSidebar], ['Toggle bookmarks bar', 'Ctrl+Shift+B', () => setSetting('showBookmarksBar', settings.showBookmarksBar === false)],
   ['Toggle vertical tabs', '', () => setSetting('verticalTabs', !settings.verticalTabs)],
   ['Toggle ad & tracker shield', '', () => $('#shield-btn').click()], ['Focus mode', 'Ctrl+Shift+F', toggleFocusMode],
   ['Zoom in', 'Ctrl+=', () => zoom(1)], ['Zoom out', 'Ctrl+-', () => zoom(-1)], ['Reset zoom', 'Ctrl+0', () => zoom(0, true)],
@@ -966,7 +1198,9 @@ const COMMANDS = [
   ['Copy page as Markdown link', '', () => { const t = activeTab(); t && navigator.clipboard.writeText(`[${t.title}](${realUrl(t.url)})`).then(() => toast('Markdown link copied')); }],
   ['Switch theme (dark/light)', '', () => setSetting('theme', document.body.classList.contains('light') ? 'dark' : 'light')],
   ['Clear browsing data', 'Ctrl+Shift+Del', () => openSettings('privacy')], ['Settings', 'Ctrl+,', () => openSettings()],
-  ['Open file', 'Ctrl+O', openFile], ['Full screen', 'F11', () => nova.windowAction('fullscreen')]
+  ['Open file', 'Ctrl+O', openFile], ['Import from Chrome', '', () => openImport()],
+  ['Show passwords', '', () => openPanel('passwords')], ['Import passwords CSV', '', importPasswords],
+  ['Show extensions', '', () => openPanel('extensions')], ['Check for updates', '', () => nova.update.check().then(r => toast(r.status === 'ok' ? 'Update check done' : 'Updates are available in installed builds'))], ['Full screen', 'F11', () => nova.windowAction('fullscreen')]
 ];
 let palItems = [], palSel = 0;
 function openPalette(prefix = '') {
@@ -1022,9 +1256,9 @@ $('#palette-input').addEventListener('keydown', (e) => {
 $('#palette-overlay').addEventListener('mousedown', (e) => { if (e.target.id === 'palette-overlay') closePalette(); });
 
 // ============================================================ Text prompt
-function askText(title, value = '') {
+function askText(title, value = '', secret = false) {
   return new Promise((resolve) => {
-    const input = h('input', { type: 'text', value, style: { width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--bg)', outline: 'none' } });
+    const input = h('input', { type: secret ? 'password' : 'text', value, style: { width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--bg)', outline: 'none' } });
     const ov = h('div', { class: 'overlay' }, h('div', { class: 'modal', style: { width: '420px' } },
       h('div', { class: 'modal-head' }, h('h2', {}, title)),
       h('div', { class: 'modal-body', style: { padding: '18px' } }, input,
@@ -1083,6 +1317,12 @@ async function renderSettings() {
     h('button', { class: 'btn danger', onclick: async () => { await nova.clearData(clearBoxes); toast('Browsing data cleared'); } }, 'Clear now'));
 
   body.replaceChildren(...[
+    section('Your data', 'import'),
+    field('Import from Chrome', settings.importedFrom ? 'Last imported from ' + settings.importedFrom : 'Bookmarks, history, extensions and passwords from Chrome, Edge, Brave, Opera, Vivaldi or Arc.',
+      h('button', { class: 'btn primary', onclick: () => openImport() }, 'Import…')),
+    field('Save & fill passwords', info.encryption ? 'Encrypted with your operating system’s secure storage.' : 'OS secure storage unavailable — passwords are stored obfuscated only.', toggle('passwordManager')),
+    field('Saved passwords', null, h('button', { class: 'btn', onclick: () => { closeSettings(); openPanel('passwords'); } }, 'Manage…')),
+    field('Extensions', null, h('button', { class: 'btn', onclick: () => { closeSettings(); openPanel('extensions'); } }, 'Manage…')),
     section('Search & startup'),
     field('Search engine', 'Used by the address bar. Tip: use !yt, !w, !gh, !r, !a, !m bangs.', select('searchEngine', Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.name])), renderSettings)),
     settings.searchEngine === 'custom' ? field('Custom search URL', 'Use %s where the query goes.', text('customSearchUrl', 'https://example.com/?q=%s')) : null,
@@ -1129,17 +1369,152 @@ async function renderSettings() {
     field('Default browser', 'Make Nova open web links from other apps.', h('button', { class: 'btn', onclick: async () => toast((await nova.setDefaultBrowser()) ? 'Nova is now your default browser' : 'Your OS asked to confirm — check system settings') }, 'Make default')),
     field('Close window when last tab closes', null, toggle('closeWindowWithLastTab')),
 
+    section('Updates'),
+    field('Automatic updates', info.packaged ? 'Nova checks for new versions every few hours and installs them on restart.' : 'Updates are only available in installed builds.',
+      h('button', { class: 'btn', disabled: !info.packaged, onclick: async (e) => { e.target.textContent = 'Checking…'; const r = await nova.update.check(); e.target.textContent = r.status === 'ok' ? (r.version && r.version !== info.version ? 'Downloading ' + r.version : 'Up to date') : 'Check failed'; } }, 'Check now')),
     section('About'),
     h('div', { class: 'about' },
       h('div', {}, h('b', {}, 'Nova Browser ' + info.version)),
-      h('div', {}, `Chromium ${info.chrome} · Electron ${info.electron} · V8 ${info.v8} · Node ${info.node} · ${info.platform}`),
+      h('div', {}, `Chromium ${info.chrome} · Electron ${info.electron} · V8 ${info.v8} · ${info.platform}-${info.arch}`),
       h('div', {}, 'Profile: ' + info.userData))
   ].filter(Boolean));
 }
 
+// ============================================================ Passwords helpers
+const cleanErr = (e) => String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+async function copySecret(v) {
+  await navigator.clipboard.writeText(v || '');
+  toast('Password copied — clipboard clears in 45 seconds');
+  setTimeout(async () => { try { if ((await navigator.clipboard.readText()) === v) await navigator.clipboard.writeText(''); } catch {} }, 45000);
+}
+function passwordMenu(p, x, y) {
+  popupMenu([
+    { label: 'Copy username', fn: () => navigator.clipboard.writeText(p.username || '') },
+    { label: 'Copy password', fn: async () => copySecret(await nova.pw.reveal(p.id)) },
+    { label: 'Open site', fn: () => navigate('https://' + p.host) },
+    'sep',
+    { label: 'Delete', fn: async () => { await nova.pw.remove(p.id); renderPanel(); } }
+  ], x, y, 'left');
+}
+async function importPasswords() {
+  try {
+    const r = await nova.pw.importCsv();
+    if (r) { toast(`Passwords imported: ${r.added} new, ${r.updated} updated${r.skipped ? `, ${r.skipped} skipped` : ''}`); if (currentPanel === 'passwords') renderPanel(); }
+    return r;
+  } catch (e) { toast(cleanErr(e)); return null; }
+}
+async function addPasswordManually() {
+  const url = await askText('Website (e.g. example.com)', activeTab() && /^https?:/.test(realUrl(activeTab().url)) ? new URL(realUrl(activeTab().url)).origin : '');
+  if (!url) return;
+  const username = await askText('Username or email', '');
+  if (username === null) return;
+  const password = await askText('Password', '', true);
+  if (!password) return;
+  await nova.pw.add({ url: /^https?:/.test(url) ? url : 'https://' + url, username, password });
+  toast('Password saved'); renderPanel();
+}
+nova.onPwOffer(({ id, host, username, update }) => {
+  toast(`${update ? 'Update' : 'Save'} password for ${username ? username + ' on ' : ''}${host}?`, [
+    { label: update ? 'Update' : 'Save', fn: async () => { await nova.pw.respond(id, 'save'); toast('Password saved'); if (currentPanel === 'passwords') renderPanel(); } },
+    { label: 'Never for this site', fn: () => nova.pw.respond(id, 'never') }
+  ], 30000, 'key');
+});
+nova.onUpdateReady((version) => {
+  toast(`Nova ${version} is ready to install.`, [{ label: 'Restart now', fn: () => nova.update.install() }], 60000);
+});
+
+async function refreshNewTabs() {
+  const src = await newTabSrc();
+  for (const t of tabs) if (t.wv && isNewTab(t.url)) { try { t.wv.loadURL(src); } catch {} }
+}
+
+// ============================================================ Import from Chrome
+async function openImport(firstRun) {
+  closeTransient(); closeSettings();
+  const profiles = await nova.importer.detect();
+  const ov = h('div', { class: 'overlay', id: 'import-overlay' });
+  const close = () => ov.remove();
+  const body = h('div', { class: 'modal-body import-body' });
+  const modal = h('div', { class: 'modal', style: { width: 'min(620px, 94vw)' } },
+    h('div', { class: 'modal-head' }, h('h2', {}, firstRun ? 'Welcome to Nova 👋' : 'Import from another browser'),
+      h('button', { class: 'icon-btn', html: ICONS.x, onclick: close })), body);
+  ov.append(modal);
+  ov.addEventListener('mousedown', (e) => { if (e.target === ov) close(); });
+  document.body.append(ov);
+
+  if (!profiles.length) {
+    body.append(h('p', {}, 'No Chrome, Edge, Brave, Vivaldi, Opera or Arc profile was found on this computer.'),
+      h('p', { class: 'muted' }, 'You can still import passwords from a CSV file exported from any browser or password manager.'),
+      h('div', { class: 'pe-btns' }, h('button', { class: 'btn primary', onclick: async () => { await importPasswords(); } }, 'Import passwords CSV…'), h('button', { class: 'btn', onclick: close }, 'Close')));
+    return;
+  }
+  if (firstRun) body.append(h('p', {}, 'Bring over your bookmarks, history, extensions and passwords so Nova feels like home.'));
+  const sel = h('select', { class: 'import-select' }, ...profiles.map((p, i) => h('option', { value: i }, p.name)));
+  const chk = (label, sub, on = true) => { const c = h('input', { type: 'checkbox' }); c.checked = on; return [c, h('label', { class: 'import-opt' }, c, h('span', {}, h('b', {}, label), sub ? h('small', {}, sub) : null))]; };
+  const [cB, lB] = chk('Bookmarks', 'Including all folders and the bookmarks bar');
+  const [cH, lH] = chk('Browsing history', 'Powers address-bar suggestions and top sites');
+  const [cE, lE] = chk('Extensions', 'Copies installed extensions into Nova');
+  const [cS, lS] = chk('Home page', null, false);
+  const [cP, lP] = chk('Passwords', 'Chrome lets you export them to a file — we’ll walk you through it');
+  const info = h('div', { class: 'muted import-info' });
+  const updateInfo = () => {
+    const p = profiles[+sel.value];
+    info.textContent = `${p.hasBookmarks ? 'Bookmarks ✓' : 'No bookmarks file'} · ${p.hasHistory ? 'History ✓' : 'No history file'} · ${p.extensions} extension${p.extensions === 1 ? '' : 's'}`;
+    lE.style.display = p.extensions ? '' : 'none';
+  };
+  sel.onchange = updateInfo; updateInfo();
+  const status = h('div', { class: 'import-status' });
+  const go = h('button', { class: 'btn primary' }, 'Import');
+  body.append(h('div', { class: 'field' }, h('div', { class: 'field-label' }, 'Import from'), h('div', { class: 'ctl' }, sel)), info,
+    h('div', { class: 'import-opts' }, lB, lH, lE, lS, lP), status,
+    h('div', { class: 'pe-btns' }, go, h('button', { class: 'btn', onclick: close }, firstRun ? 'Skip for now' : 'Cancel')));
+
+  go.onclick = async () => {
+    const p = profiles[+sel.value];
+    go.disabled = true; go.textContent = 'Importing…';
+    status.replaceChildren(h('span', { class: 'tab-spinner' }), h('span', {}, ' Importing from ' + p.name + '…'));
+    let r;
+    try {
+      r = await nova.importer.run({ dir: p.dir, bookmarks: cB.checked, history: cH.checked, extensions: cE.checked && p.extensions > 0, settings: cS.checked });
+    } catch (e) {
+      status.replaceChildren(h('div', { class: 'import-err' }, cleanErr(e)));
+      go.disabled = false; go.textContent = 'Try again'; return;
+    }
+    const lines = [];
+    if (cB.checked) lines.push(`✓ ${r.bookmarks} bookmarks`);
+    if (cH.checked) lines.push(`✓ ${r.history.toLocaleString()} history entries`);
+    if (cE.checked && p.extensions) lines.push(`✓ ${r.extensions} extensions`);
+    status.replaceChildren(h('div', { class: 'import-ok' }, lines.join('   ')),
+      ...r.errors.map(e => h('div', { class: 'import-err' }, e)),
+      ...(r.extensionErrors.length ? [h('details', { class: 'muted' }, h('summary', {}, `${r.extensionErrors.length} extension(s) couldn’t be loaded`), ...r.extensionErrors.map(e => h('div', {}, e)))] : []));
+    bookmarks = await nova.getBookmarks(); renderBookmarksBar();
+    refreshNewTabs();
+    go.textContent = 'Done'; go.onclick = close; go.disabled = false;
+    if (cP.checked) showPasswordSteps(body, p);
+  };
+  if (firstRun) nova.setSettings({ firstRunDone: true });
+}
+
+function showPasswordSteps(body, p) {
+  const isChrome = /Chrome|Chromium/.test(p.browser);
+  const isEdge = /Edge/.test(p.browser);
+  const settingsUrl = isEdge ? 'edge://wallet/passwords' : /Brave/.test(p.browser) ? 'brave://password-manager/settings' : 'chrome://password-manager/settings';
+  body.append(h('div', { class: 'pw-steps' },
+    h('h3', {}, '🔑 Import your passwords'),
+    h('p', { class: 'muted' }, `${p.browser} encrypts saved passwords so that only it can read them. It has a built-in export for exactly this:`),
+    h('ol', {},
+      h('li', {}, 'Open ', h('b', {}, p.browser), ' and go to ', h('code', { class: 'copyable', title: 'Click to copy', onclick: (e) => { navigator.clipboard.writeText(settingsUrl); e.target.textContent = 'copied ✓'; } }, settingsUrl)),
+      h('li', {}, isChrome ? 'Under “Export passwords”, click Download file and confirm with your computer password.' : 'Choose “Export passwords” and save the file.'),
+      h('li', {}, 'Come back here and pick that file:')),
+    h('button', { class: 'btn primary', onclick: async (e) => { const r = await importPasswords(); if (r) e.target.replaceWith(h('div', { class: 'import-ok' }, `✓ ${r.added + r.updated} passwords imported`)); } }, 'Choose passwords CSV…')));
+  body.scrollTop = body.scrollHeight;
+}
+
 // ============================================================ Toasts, misc
-function toast(msg, actions = [], ms = 4500) {
-  const el = h('div', { class: 'toast' }, h('span', {}, msg), ...actions.map(a => h('button', { class: 'link-btn', onclick: () => { el.remove(); a.fn(); } }, a.label)));
+function toast(msg, actions = [], ms = 4500, icon) {
+  const el = h('div', { class: 'toast' }, icon ? h('span', { class: 'toast-icon', html: ICONS[icon] || '' }) : null, h('span', {}, msg),
+    ...actions.map(a => h('button', { class: 'link-btn', onclick: () => { el.remove(); a.fn(); } }, a.label)),
+    actions.length ? h('button', { class: 'toast-x', html: ICONS.x, title: 'Dismiss', onclick: () => el.remove() }) : null);
   $('#toasts').append(el);
   while ($('#toasts').children.length > 4) $('#toasts').firstChild.remove();
   setTimeout(() => el.remove(), ms);
@@ -1181,7 +1556,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Window controls
-$$('#window-controls [data-win]').forEach(b => (b.onclick = () => nova.windowAction(b.dataset.win)));
+// Native window buttons are drawn by the OS (title bar overlay / macOS traffic lights).
 nova.onWindowState((s) => {
   document.body.classList.toggle('fullscreen', s === 'fullscreen');
   if (s !== 'fullscreen') document.body.classList.remove('fullscreen-html');
@@ -1228,6 +1603,8 @@ nova.onCommand(({ cmd, arg }) => {
     case 'pin': return togglePin();
     case 'settings': return openSettings();
     case 'translate': return translatePage();
+    case 'import': return openImport();
+    case 'open-split': { const n = createTab(arg, { background: true, openerTab: t }); return openSplit(n.id); }
     case 'next-tab': case 'prev-tab': {
       if (!tabs.length) return;
       const i = tabs.indexOf(t); const n = (i + (cmd === 'next-tab' ? 1 : -1) + tabs.length) % tabs.length;
@@ -1255,6 +1632,7 @@ matchMedia('(prefers-color-scheme: light)').addEventListener('change', applySett
   settings = await nova.getSettings();
   bookmarks = await nova.getBookmarks();
   applySettings();
+  if (!IS_PRIVATE && !settings.firstRunDone) setTimeout(() => openImport(true), 600);
 
   if (INITIAL_URLS && INITIAL_URLS.length) {
     INITIAL_URLS.forEach((u, i) => createTab(u, { background: i > 0 }));
