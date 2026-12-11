@@ -25,7 +25,7 @@ After that, **Nova updates itself automatically** whenever a new release is publ
 
 ### Or install from the terminal
 
-You need [Node.js 20+](https://nodejs.org) and [Git](https://git-scm.com). On a Mac, run `xcode-select --install` to get Git.
+Nothing needs to be installed first: you don't need Node.js or Git.
 
 **Mac / Linux** (Terminal):
 
@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/Themoat-AI/Web-browser/claude/quirk
 irm https://raw.githubusercontent.com/Themoat-AI/Web-browser/claude/quirky-wozniak-89e3qq/install.ps1 | iex
 ```
 
-Then start it with `nova` (on Windows there's also a desktop shortcut). To get the latest version, run `nova update`. Installing this way shows no "unsigned app" warning.
+It downloads Nova plus its browser engine (about 100 MB, once) and opens it. After that, start it with `nova` (Windows also gets desktop and Start menu shortcuts). To get the latest version, run `nova update`. Installing this way shows no "unsigned app" warning.
 
 ## Move over from Chrome
 
