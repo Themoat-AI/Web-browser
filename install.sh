@@ -34,7 +34,7 @@ else
 fi
 
 say "Installing (this downloads the browser engine, about 100 MB)"
-(cd "$DIR" && npm install --no-audit --no-fund --loglevel=error)
+(cd "$DIR" && npm install --no-audit --no-fund --no-update-notifier --loglevel=error)
 
 say "Adding the 'nova' command"
 mkdir -p "$BIN"

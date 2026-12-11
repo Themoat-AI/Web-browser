@@ -31,7 +31,7 @@
 
   Say 'Installing (this downloads the browser engine, about 100 MB)'
   Push-Location $Dir
-  npm.cmd install --no-audit --no-fund --loglevel=error
+  npm.cmd install --no-audit --no-fund --no-update-notifier --loglevel=error
   $ok = $LASTEXITCODE -eq 0
   Pop-Location
   if (-not $ok) { Fail 'Install failed (see messages above).'; return }

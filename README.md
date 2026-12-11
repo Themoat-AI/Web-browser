@@ -23,6 +23,24 @@ Nova isn't code-signed yet, so the first launch shows a warning:
 
 After that, **Nova updates itself automatically** whenever a new release is published.
 
+### Or install from the terminal
+
+You need [Node.js 20+](https://nodejs.org) and [Git](https://git-scm.com). On a Mac, run `xcode-select --install` to get Git.
+
+**Mac / Linux** (Terminal):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Themoat-AI/Web-browser/claude/quirky-wozniak-89e3qq/install.sh | bash
+```
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/Themoat-AI/Web-browser/claude/quirky-wozniak-89e3qq/install.ps1 | iex
+```
+
+Then start it with `nova` (on Windows there's also a desktop shortcut). To get the latest version, run `nova update`. Installing this way shows no "unsigned app" warning.
+
 ## Move over from Chrome
 
 The first time you open Nova, it offers to import from Chrome. You can do this again any time from **Settings → Your data → Import**. It finds every profile of Chrome, Edge, Brave, Vivaldi, Opera, Arc and Chromium on your computer.
